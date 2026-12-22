@@ -6545,10 +6545,10 @@ replay from an arbitrary point.</p>
    echoes the most recently seen id back on reconnect via the
    <code>Last-Event-ID</code> HTTP header.</li>
 <li><strong>Storage layer</strong> — every event the agent emits is written to the
-   <code>run_event</code> table (ordered by its autoincrement primary key)
-   before being flushed to the live SSE stream. A separate <code>finished</code>
-   timestamp on the <code>run</code> row tells reconnecting consumers when
-   polling can stop.</li>
+   <code>run_event</code> table (ordered by its autoincrement primary key). A
+   separate <code>finished</code> timestamp on the <code>run</code> row tells reconnecting
+   consumers when polling can stop; it is set in the same transaction
+   which writes the run's terminal event.</li>
 <li><strong>Client layer</strong> — the Flutter <code>AgUiStreamClient</code> tracks the last
    seen id, detects stream drops, reconnects with <code>Last-Event-ID</code>,
    and emits lifecycle <code>CustomEvent</code>s (<code>stream.reconnecting</code>,
@@ -6587,16 +6587,23 @@ exactly where the client left off.</p>
 <li>Spawn a <strong>background task</strong> <code>drive_llm_stream()</code> that consumes
    the agent's event stream and:</li>
 <li>pushes each event onto an unbounded <code>asyncio.Queue</code> (for the
-     live SSE consumer), <strong>and</strong></li>
+     live SSE consumer), <strong>then</strong></li>
 <li>writes each event to <code>run_event</code> with its monotonic
      <code>event_index</code> via <code>save_single_event()</code>.</li>
-<li>When the agent completes (or errors), <code>drive_llm_stream()</code> puts
-   a sentinel on the queue and calls <code>finish_run()</code> which stamps
-   <code>run.finished</code> with the current time.</li>
-<li>The HTTP response streams events drained from the queue, encoded
-   by the AG-UI adapter, tagged with ids by <code>add_sse_event_ids()</code>,
-   wrapped with keepalives, and returned as a <code>StreamingResponse</code>.</li>
 </ol>
+<p>The terminal event (<code>RUN_FINISHED</code> / <code>RUN_ERROR</code>) goes the other
+   way round:  <code>save_single_event()</code> writes it and stamps
+   <code>run.finished</code> in one transaction, and only then is it pushed onto
+   the queue. A client reacting to the terminal event (e.g., by
+   starting the next run) therefore always finds the run finished.
+4. When the agent's stream ends, <code>drive_llm_stream()</code> calls
+   <code>finish_run()</code> only if no terminal event was saved (the stream
+   ended without one, or saving it failed); a terminal event whose
+   save failed is pushed after <code>finish_run()</code>. Finally, it puts a
+   sentinel on the queue.
+5. The HTTP response streams events drained from the queue, encoded
+   by the AG-UI adapter, tagged with ids by <code>add_sse_event_ids()</code>,
+   wrapped with keepalives, and returned as a <code>StreamingResponse</code>.</p>
 <p><strong>Critical decoupling:</strong> <code>drive_llm_stream()</code> is a <code>create_task()</code>
 coroutine, not awaited inline. The queue is <strong>unbounded</strong>. Together
 this means a client disconnect cancels only the SSE response — the
@@ -6655,10 +6662,12 @@ last poll and the <code>finished</code> flag being set) and terminate.</p>
   being unset — those runs are effectively stuck (stale events in
   <code>run_event</code>, no background task running) and will poll forever
   unless cleaned up administratively.</li>
-<li>Events are persisted <strong>before</strong> they are counted as delivered —
-  if the DB write fails, the error is logged but the event is
-  still pushed to the live queue. The client sees it; a reconnect
-  would not. This is a tradeoff in favor of live responsiveness.</li>
+<li>Events other than the terminal one are pushed to the live queue
+  <strong>before</strong> they are persisted — if the DB write fails, the error
+  is logged and the stream goes on. The client sees the event; a
+  reconnect would not, nor would anything else rebuilding the run
+  from its stored events. This is a tradeoff in favor of live
+  responsiveness.</li>
 </ul>
 <h3 id="tracking-the-last-seen-id">Tracking the last seen id</h3>
 <p><code>AgUiStreamClient.runAgent()</code> parses SSE via the <code>ag_ui</code> package's
@@ -6795,12 +6804,12 @@ network drop, and resumes via <code>Last-Event-ID</code>.</p>
     S--&gt;&gt;C: 200 OK (stream opens)
     T-&gt;&gt;A: consume llm_stream
     A--&gt;&gt;T: RunStarted
-    T-&gt;&gt;DB: save_single_event(index=0)
     T--&gt;&gt;S: queue.put(RunStarted)
+    T-&gt;&gt;DB: save_single_event(index=0)
     S--&gt;&gt;C: id: run-1:0\ndata: {RUN_STARTED}
     A--&gt;&gt;T: TextMessageContent("Hel")
-    T-&gt;&gt;DB: save_single_event(index=1)
     T--&gt;&gt;S: queue.put(...)
+    T-&gt;&gt;DB: save_single_event(index=1)
     S--&gt;&gt;C: id: run-1:1\ndata: {..."Hel"}
     C--&gt;&gt;UI: RunStartedEvent, TextMessageContentEvent
 
@@ -6812,10 +6821,11 @@ network drop, and resumes via <code>Last-Event-ID</code>.</p>
 
     Note over T,DB: Agent keeps running in background
     A--&gt;&gt;T: TextMessageContent("lo")
+    T--&gt;&gt;S: queue.put(...)
     T-&gt;&gt;DB: save_single_event(index=2)
     A--&gt;&gt;T: RunFinished
-    T-&gt;&gt;DB: save_single_event(index=3)
-    T-&gt;&gt;DB: finish_run() (sets run.finished)
+    T-&gt;&gt;DB: save_single_event(index=3)&lt;br/&gt;(also sets run.finished)
+    T--&gt;&gt;S: queue.put(RunFinished)
 
     Note over UI,A: Resume (500ms backoff later)
     C-&gt;&gt;S: POST .../{thread}/{run}&lt;br/&gt;Last-Event-ID: run-1:1
