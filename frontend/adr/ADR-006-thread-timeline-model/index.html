@@ -6390,7 +6390,7 @@ than rediscover it.</p>
 <li><strong>One reducer per run.</strong> <code>RunFold</code>
    (<code>packages/soliplex_client/lib/src/application/run_fold.dart</code>) folds one
    AG-UI run into the <code>Conversation</code>, event by event. <code>RunOrchestrator</code>
-   (live) and <code>replayThreadHistory</code> (reload) both go through it, "so a run
+   (live) and <code>RunStore</code> (reload) both go through it, "so a run
    reads the same either way".</li>
 <li><strong>A terminal run parks an outcome, and that is the only record of how it
    ended.</strong></li>
@@ -6451,26 +6451,24 @@ run that produced it.</p>
      throw, and a run whose events could not be fetched.
    - Drop-tile ids are derived from the run id and event index, so reload
      reproduces the live thread (#223).
-   - A failed run whose reply survives shows its outcome beside the reply
-     (<code>eb839986</code>). <code>ErrorMessage</code> is only for a <code>RUN_ERROR</code> before the run
+   - A run that failed, was stopped, or was left out of the conversation
+     shows its outcome beside the reply that survives (<code>eb839986</code>). <code>ErrorMessage</code> is only for a <code>RUN_ERROR</code> before the run
      began.
-7. <strong>History is authoritative only for the runs it read, and only once it
-   read the turn's last run.</strong>
-   - On return to a thread, the view restores what the registry holds, then
-     always fetches.
-   - For each run the fetch read, history wins. The view keeps its own copy
-     of runs history has not stored yet (<code>setAside</code>).
-   - A turn is taken from history only once the fetch read the turn's last
-     run. A run that waited on a client tool, read without the run that
-     resumed it, would otherwise end the turn early (<code>0f67979b</code>).
-   - History reads no run the backend has not finished. It reports the
-     thread's newest run, if still going, sent a message, and not repeating
-     a message the thread already holds (§5, item 5), as
-     <code>ThreadHistory.runInProgress</code>, and the view follows it as a live run
+7. <strong>A thread has one record per run, in its <code>RunStore</code>.</strong>
+   - <code>ThreadState</code> holds the store, which outlives views and sessions. The
+     screen and the next send are both read from it.
+   - On return to a thread, the view shows what the store holds, then always
+     fetches.
+   - A load is merged one run at a time, and the record that says more wins
+     (<code>RunRecord.rank</code>): a run live here, then one read to its end, then one
+     stopped or cut off here.
+   - A load reads no events of a run the backend has not finished. The newest
+     run, if still going and sent a message, is
+     <code>ThreadHistory.runInProgressId</code>, and the view follows it as a live run
      (<code>AgentRuntime.follow</code>): the same fold, states, tile and registry entry,
      from the run's first stored event. It is not followed while a session
-     holds the thread, nor once the view holds how it ended: a run stopped
-     here goes on until the backend finishes it.
+     holds the thread, nor when it was stopped here: a stopped run goes on
+     until the backend finishes it.
 8. <strong>Runs outlive views.</strong> <code>RunRegistry</code> holds sessions by <code>ThreadKey</code> and
    captures terminal outcomes, "because a view unmounts. A run that fails
    after the user navigates away must still be recorded". Only the cancel
@@ -6515,8 +6513,8 @@ run that produced it.</p>
 </ul>
 <p><strong>Negative / cost</strong></p>
 <ul>
-<li><code>ThreadViewState</code>'s merge of restored and fetched runs is the densest logic
-  in the room module. It is the main hazard for #601.</li>
+<li><code>RunStore</code> holds the densest logic: the merge of a load into the held runs,
+  and the walk that folds them. It is the main hazard for #601.</li>
 <li><code>layOutTimeline</code> is called from three sites in the room module
   (<code>ui/message_timeline.dart</code>, <code>ui/room_screen.dart</code>, <code>unread_boundary.dart</code>)
   and from the mockup harness's drifted copy of the room screen
@@ -6551,7 +6549,11 @@ run that produced it.</p>
 <td><code>test/modules/room/live_reload_parity_test.dart</code></td>
 </tr>
 <tr>
-<td>History taken only once the turn's last run was read</td>
+<td>Which record of a run a load keeps</td>
+<td><code>packages/soliplex_client/test/application/run_store_test.dart</code> ("RunStore.merge")</td>
+</tr>
+<tr>
+<td>A thread opened again shows its runs before and after the load</td>
 <td><code>test/modules/room/thread_return_test.dart</code>, <code>thread_view_state_test.dart</code></td>
 </tr>
 <tr>
@@ -6567,42 +6569,37 @@ run that produced it.</p>
 <h2 id="5-known-limitations-and-open-questions">5. Known Limitations and Open Questions</h2>
 <p>From #619's "Not in this PR" and #566's known issues:</p>
 <ol>
-<li><strong>There is no single turn model for live and reload yet.</strong> Still open:</li>
-<li>placement around a resumed client-tool run;</li>
-<li>merging history with a live client-tool session;</li>
-<li>seeding the session cache from a late history.</li>
-</ol>
-<p>Client-tool support is best effort and not used in production.
-2. <strong>Remaining display gaps.</strong>
-   - A row created before any timed event is undated live but dated on
-     reload.
-3. <strong>Unhosted combinations.</strong> A system-role reply cannot host a band. The
+<li><strong>Placement around a resumed client-tool run is open.</strong> Client-tool support
+   is best effort and not used in production.</li>
+<li><strong>Remaining display gaps.</strong></li>
+<li>A row created before any timed event is undated live but dated on
+     reload.</li>
+<li><strong>Unhosted combinations.</strong> A system-role reply cannot host a band. The
    <code>GenUiMessage</code> combination is "unsupported rather than intended".
    Changing either touches <code>layOutTimeline</code>, <code>TrackerRegistry</code> and the tile
-   together.
-4. <strong>Backend assumptions.</strong>
-   - Drop-tile ids match across paths only because the backend stores one
-     event per streamed event. That assumption is unpinned.
-   - The backend keeps no run status, which is why the registry files
-     failures as feedback.
-   - A run the backend lost (it restarted mid-run) is never marked finished,
+   together.</li>
+<li><strong>Backend assumptions.</strong></li>
+<li>Drop-tile ids match across paths only because the backend stores one
+     event per streamed event. That assumption is unpinned.</li>
+<li>The backend keeps no run status, which is why the registry files
+     failures as feedback.</li>
+<li>A run the backend lost (it restarted mid-run) is never marked finished,
      and its stored stream sends keepalives forever. A followed run therefore
      ends as cut off after 10 minutes without an event (<code>defaultHttpTimeout</code>).
      A live run that resumes after a dropped connection reads the same stream
-     and has no such bound.
-   - An unfinished run that is not the thread's newest is taken to be lost: it
-     is neither shown nor followed.
-5. <strong>Following a client-tool turn.</strong>
-   - A followed run that waits on a client tool has the follower run the tool
+     and has no such bound.</li>
+<li>An unfinished run that is not the thread's newest is taken to be lost:
+     only its question is shown, and it is not followed.</li>
+<li><strong>Following a client-tool turn.</strong></li>
+<li>A followed run that waits on a client tool has the follower run the tool
      and resume the turn, as live does. A run followed in two places at once
-     would be resumed twice.
-   - A run already resuming a turn when the thread loads (its message repeats
-     one the thread holds) is not followed: that needs the turn resumed first,
-     as live resumes it, which is the turn model of item 1. Nor is one that
-     sends a held message again, which following would show twice.
-6. <strong>Mutation-testing survivors.</strong> #566 listed survivors (the whitespace
+     would be resumed twice.</li>
+<li>A run already resuming a turn when the thread loads is followed too.
+     <code>RunStore.follow</code> tells the band observer the turn's earlier runs first.</li>
+<li><strong>Mutation-testing survivors.</strong> #566 listed survivors (the whitespace
    guard, the active-run guard, a dead known-run entry). It is not recorded
-   whether later work closed them.</p>
+   whether later work closed them.</li>
+</ol>
 <h2 id="6-alternatives-considered">6. Alternatives Considered</h2>
 <p>What was tried, and why it was replaced:</p>
 <table>
@@ -6705,7 +6702,7 @@ run that produced it.</p>
 </tr>
 <tr>
 <td><strong>besideReply</strong></td>
-<td>A failed run's outcome shown after its surviving reply; hosts no band.</td>
+<td>The outcome of a run that failed, was stopped or was left out of the conversation, shown after its surviving reply; hosts no band.</td>
 </tr>
 <tr>
 <td><strong>Drop tile</strong></td>
@@ -6716,8 +6713,8 @@ run that produced it.</p>
 <td>A band <code>layOutTimeline</code> could place nowhere; a defect, logged once.</td>
 </tr>
 <tr>
-<td><strong>setAside</strong></td>
-<td>Runs history read while the view keeps its own copy.</td>
+<td><strong>Run record</strong></td>
+<td>A <code>RunRecord</code>: what one run was sent and what it streamed, read from the backend or streamed here.</td>
 </tr>
 </tbody>
 </table>

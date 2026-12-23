@@ -5128,10 +5128,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#32-immutable-threadstate-with-a-mutable-bus" class="md-nav__link">
+  <a href="#32-one-threadstate-per-thread" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        3.2 <code>@immutable ThreadState</code> with a mutable <code>bus</code>
+        3.2 One <code>ThreadState</code> per thread
       </span>
     </span>
   </a>
@@ -6483,10 +6483,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#32-immutable-threadstate-with-a-mutable-bus" class="md-nav__link">
+  <a href="#32-one-threadstate-per-thread" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        3.2 <code>@immutable ThreadState</code> with a mutable <code>bus</code>
+        3.2 One <code>ThreadState</code> per thread
       </span>
     </span>
   </a>
@@ -7075,32 +7075,30 @@ see the exact same data as any <code>bus.project(...)</code> consumer.</p>
     subgraph CALLERS["External callers"]
         UI["UI 'new thread' button"]
         History["Thread history fetch"]
-        Session["spawn() / _captureThreadHistory()"]
+        Session["AgentSession / RunOrchestrator"]
     end
 
     subgraph RUNTIME["AgentRuntime"]
         States[("_threadStates&lt;br/&gt;Map of ThreadKey to ThreadState")]
-        Seed["seedThreadState(key, ...)&lt;br/&gt;seedThreadHistory(key, ...)"]
+        Seed["seedThreadState(key, ...)"]
     end
 
     subgraph TS["ThreadState (per thread)"]
         Bus["StateBus bus&lt;br/&gt;(survives session boundary)"]
-        Hist["ThreadHistory? history&lt;br/&gt;(messages + aguiState)"]
+        Runs["RunStore runs&lt;br/&gt;(one record per run)"]
     end
 
     UI -- "seedThreadState(key, agui)" --&gt; Seed
-    History -- "seedThreadHistory(key, hist)" --&gt; Seed
-    Session -- "_threadStates[key]?.history" --&gt; States
-    Session -. "captureThreadHistory" .-&gt; States
+    History -- "load(read)" --&gt; TS
+    Session -- "reads the next send, adds events" --&gt; Runs
+    Session -- "setAgentState" --&gt; Bus
 
     Seed --&gt; States
     States --&gt; Bus
-    States --&gt; Hist</code></pre>
+    States --&gt; Runs</code></pre>
 <p><code>AgentSession</code> accesses its thread's bus through a plain (non-cached) getter:</p>
 <div class="language-dart highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="n">StateBus</span><span class="w"> </span><span class="kd">get</span><span class="w"> </span><span class="n">bus</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="n">_runtime</span><span class="p">.</span><span class="n">ensureThreadState</span><span class="p">(</span><span class="n">threadKey</span><span class="p">).</span><span class="n">bus</span><span class="p">;</span>
 </span></code></pre></div>
-<p>Late-evaluated — a session that never reads <code>bus</code> never causes a <code>StateBus</code>
-to be allocated.</p>
 <h3 id="layer-3-consumption-stateprojections">Layer 3 — Consumption: <code>StateProjection&lt;S&gt;</code></h3>
 <div class="language-dart highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="kd">abstract</span><span class="w"> </span><span class="kd">class</span><span class="w"> </span><span class="nc">StateProjection</span><span class="o">&lt;</span><span class="n">S</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
 </span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span><span class="n">S</span><span class="w"> </span><span class="n">project</span><span class="p">(</span><span class="n">Map</span><span class="o">&lt;</span><span class="kt">String</span><span class="p">,</span><span class="w"> </span><span class="kt">dynamic</span><span class="o">&gt;</span><span class="w"> </span><span class="n">agentState</span><span class="p">);</span>
@@ -7125,26 +7123,21 @@ value-equality makes it a valid <code>Map</code> key out of the box. This closes
 latent multi-room collision bug (two rooms issuing the same <code>threadId</code> no
 longer collide) and provides a future-safe foundation for multi-server and
 multi-room runtimes.</p>
-<h3 id="32-immutable-threadstate-with-a-mutable-bus">3.2 <code>@immutable ThreadState</code> with a mutable <code>bus</code></h3>
-<div class="language-dart highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nd">@immutable</span>
-</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="kd">class</span><span class="w"> </span><span class="nc">ThreadState</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span><span class="n">ThreadState</span><span class="p">({</span><span class="n">StateBus</span><span class="o">?</span><span class="w"> </span><span class="n">bus</span><span class="p">,</span><span class="w"> </span><span class="k">this</span><span class="p">.</span><span class="n">history</span><span class="p">})</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">bus</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">bus</span><span class="w"> </span><span class="o">??</span><span class="w"> </span><span class="n">StateBus</span><span class="p">();</span>
-</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>
-</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">  </span><span class="kd">final</span><span class="w"> </span><span class="n">StateBus</span><span class="w"> </span><span class="n">bus</span><span class="p">;</span>
-</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">  </span><span class="kd">final</span><span class="w"> </span><span class="n">ThreadHistory</span><span class="o">?</span><span class="w"> </span><span class="n">history</span><span class="p">;</span>
+<h3 id="32-one-threadstate-per-thread">3.2 One <code>ThreadState</code> per thread</h3>
+<div class="language-dart highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="kd">class</span><span class="w"> </span><span class="nc">ThreadState</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span><span class="n">ThreadState</span><span class="p">(</span><span class="kt">String</span><span class="w"> </span><span class="n">threadId</span><span class="p">)</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">runs</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">RunStore</span><span class="p">(</span><span class="n">threadId</span><span class="p">);</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">  </span><span class="kd">final</span><span class="w"> </span><span class="n">StateBus</span><span class="w"> </span><span class="n">bus</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">StateBus</span><span class="p">();</span>
+</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">  </span><span class="kd">final</span><span class="w"> </span><span class="n">RunStore</span><span class="w"> </span><span class="n">runs</span><span class="p">;</span>
+</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">  </span><span class="kt">String</span><span class="o">?</span><span class="w"> </span><span class="n">unusedInitialRunId</span><span class="p">;</span>
 </span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a>
-</span><span id="__span-5-8"><a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="w">  </span><span class="n">ThreadState</span><span class="w"> </span><span class="n">withHistory</span><span class="p">(</span><span class="n">ThreadHistory</span><span class="o">?</span><span class="w"> </span><span class="n">next</span><span class="p">)</span><span class="w"> </span><span class="o">=&gt;</span>
-</span><span id="__span-5-9"><a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="w">      </span><span class="n">ThreadState</span><span class="p">(</span><span class="nl">bus:</span><span class="w"> </span><span class="n">bus</span><span class="p">,</span><span class="w"> </span><span class="nl">history:</span><span class="w"> </span><span class="n">next</span><span class="p">);</span>
-</span><span id="__span-5-10"><a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a>
-</span><span id="__span-5-11"><a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a><span class="w">  </span><span class="kt">void</span><span class="w"> </span><span class="n">dispose</span><span class="p">()</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="n">bus</span><span class="p">.</span><span class="n">dispose</span><span class="p">();</span>
-</span><span id="__span-5-12"><a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a><span class="p">}</span>
+</span><span id="__span-5-8"><a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="w">  </span><span class="kt">void</span><span class="w"> </span><span class="n">dispose</span><span class="p">()</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="n">bus</span><span class="p">.</span><span class="n">dispose</span><span class="p">();</span>
+</span><span id="__span-5-9"><a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="p">}</span>
 </span></code></pre></div>
-<p>The container is value-typed; the bus inside it is mutable. <code>withHistory</code>
-returns a new container with updated history while <strong>preserving the same
-<code>bus</code> instance</strong>. This is a load-bearing invariant: any code path that
-constructed a fresh <code>ThreadState</code> for an existing key would silently destroy
-all live signal subscriptions. The <code>@immutable</code> annotation and
-<code>withHistory</code> pattern make the safe update path the only obvious one.</p>
+<p>The bus and the store are created with the container and never replaced. This is
+a load-bearing invariant: any code path that constructed a fresh <code>ThreadState</code>
+for an existing key would silently destroy all live signal subscriptions.
+<code>AgentRuntime.ensureThreadState</code> is the only place that creates one.</p>
 <h3 id="33-ensurethreadstate-vs-threadstateof">3.3 <code>ensureThreadState</code> vs <code>threadStateOf</code></h3>
 <p>Two public accessors with deliberately separated semantics:</p>
 <table>
@@ -7283,9 +7276,8 @@ surface, projection, or widget code.</strong></p>
 <p><code>agentState</code> is <code>late final</code> — bound to <code>bus.agentState</code> on first access
 and never re-evaluated. <code>bus</code> is a plain getter — it resolves through
 <code>_runtime.ensureThreadState(threadKey).bus</code> on every call.</p>
-<p>In production this is safe because <code>ThreadState.withHistory</code> always preserves
-the same <code>bus</code> instance — the runtime never replaces a <code>ThreadState</code> with a
-fresh one for an existing key. But the safety is contractual, not mechanical.
+<p>In production this is safe because a <code>ThreadState</code> keeps one <code>bus</code> for life, and
+the runtime never replaces a <code>ThreadState</code> with a fresh one for an existing key. But the safety is contractual, not mechanical.
 A future code path that constructed a new <code>ThreadState</code> for an existing key
 would silently strand <code>agentState</code> on a disposed bus while <code>_onStateChange</code>
 writes into the new one, with no compile-time or runtime error at the point
@@ -7381,7 +7373,7 @@ computed-signal model supports projection composition natively.</p>
 </tr>
 <tr>
 <td>Container</td>
-<td><code>@immutable ThreadState</code> — value-typed wrapper, mutable bus inside</td>
+<td><code>ThreadState</code> — one per thread, holding its bus and its <code>RunStore</code></td>
 </tr>
 <tr>
 <td>Bus owner</td>
@@ -7413,7 +7405,7 @@ computed-signal model supports projection composition natively.</p>
 </tr>
 <tr>
 <td>RAII substitute</td>
-<td>Ownership-based discovery + <code>@immutable ThreadState.withHistory</code> invariant</td>
+<td>Ownership-based discovery + one <code>ThreadState</code> per thread</td>
 </tr>
 </tbody>
 </table>

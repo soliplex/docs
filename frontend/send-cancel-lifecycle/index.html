@@ -6764,7 +6764,7 @@ when they return.</p>
 </tr>
 <tr>
 <td><code>AgentRuntime</code></td>
-<td>Spawns sessions. Owns session lifetime and thread history cache.</td>
+<td>Spawns sessions. Owns session lifetime and each thread's store of runs.</td>
 </tr>
 <tr>
 <td><code>ChatInput</code></td>
@@ -6780,7 +6780,9 @@ when they return.</p>
 </span></code></pre></div>
 <p><code>_sessionState</code> serves three roles:</p>
 <ol>
-<li><strong>Concurrency guard</strong> — <code>sendMessage</code>/<code>sendToNewThread</code> reject if non-null.</li>
+<li><strong>Concurrency guard</strong> — <code>sendToNewThread</code> rejects if non-null. <code>sendMessage</code>
+   rejects unless <code>canSend</code>, which needs it null and the thread to take
+   messages (<code>takesMessages</code>).</li>
 <li><strong>UI signal</strong> — <code>ChatInput</code> watches it to show the cancel button.</li>
 <li><strong>Error suppression</strong> — if null in the catch block, the spawn was cancelled
    and the error is swallowed.</li>
@@ -6801,7 +6803,7 @@ when they return.</p>
 </span></code></pre></div>
 <h3 id="existing-thread-threadviewstatesendmessage">Existing thread (<code>ThreadViewState.sendMessage</code>)</h3>
 <p>Thread exists. The spawn continues an existing conversation.</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>1. Guard: sessionState != null → reject
+<div class="language-text highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>1. Guard: canSend is false → reject
 </span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>2. Set sessionState = spawning
 </span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>3. runtime.spawn(roomId, prompt, threadId)
 </span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>4. Track _pendingSpawn for cancel detection
@@ -6842,7 +6844,7 @@ naturally:</p>
 <li><code>_registry.register</code> runs (session enters registry).</li>
 <li><code>_isDisposed</code> check prevents <code>_attachSession</code>.</li>
 <li>Session runs in the background. Registry holds it.</li>
-<li>User navigates back → new <code>ThreadViewState</code> → <code>_restoreFromRegistry</code> finds it.</li>
+<li>User navigates back → new <code>ThreadViewState</code> → <code>_restore</code> finds it.</li>
 </ul>
 <h3 id="roomstatedispose-leave-room"><code>RoomState.dispose</code> (leave room)</h3>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>1. _isDisposed = true
